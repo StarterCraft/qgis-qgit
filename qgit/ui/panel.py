@@ -1,74 +1,79 @@
-"""The version control panel (a dock widget).
+'''The version control panel (a dock widget).
 
 Two pages: before a repository is known, and the repository: a toolbar (branch,
 commits to pull and push, the commands), the history graph and the details of the
 selected commit. The panel follows the repository by itself (a watcher on ``.git``)
 while it is shown, and catches up when it is shown again.
-"""
+'''
 
 import os
+from collections.abc import Iterable
 
 from qgis.gui import QgsDockWidget
 
 from ..core.git import GitError
+from ..core.graph import Row
 from ..core.i18n import tr
+from ..core.log import Commit
+from ..core.repo import Repo, Status
 from .avatars import AvatarProvider
 from .details import CommitDetails
-from .history_view import HistoryView
-from .qt import QAction, QtCore, QtWidgets, Qt, icon, theme_icon
+from .historyView import HistoryView
+from .qt import QAction, Qt, QtCore, QtGui, QtWidgets, icon, themeIcon
 
-PANEL_NAME = "QGitPanel"            # objectName: QGIS saves and restores docks by it
-PAGE_NO_REPO, PAGE_REPO = 0, 1
-REFRESH_DELAY = 400                 # ms after the last change in .git
+PANEL_NAME: str = 'QGitPanel'       # objectName: QGIS saves and restores docks by it
+PAGE_NO_REPO: int = 0
+PAGE_REPO: int = 1
+REFRESH_DELAY: int = 400            # ms after the last change in .git
 
 
 class VersionControlPanel(QgsDockWidget):
-    """The dock "Version Control".
+    '''The dock "Version Control".
 
     Requests to the plugin: ``findRepositoryRequested``, ``switchRequested(branch or "")``
     (the branch button, or a branch of the context menu), ``checkoutRequested(sha)``.
-    """
+    '''
 
-    findRepositoryRequested = QtCore.pyqtSignal()
-    switchRequested = QtCore.pyqtSignal(str)
-    checkoutRequested = QtCore.pyqtSignal(str)
+    findRepositoryRequested: QtCore.pyqtSignal = QtCore.pyqtSignal()
+    switchRequested: QtCore.pyqtSignal = QtCore.pyqtSignal(str)
+    checkoutRequested: QtCore.pyqtSignal = QtCore.pyqtSignal(str)
 
-    def __init__(self, parent=None):
-        super().__init__(tr("Version Control"), parent)
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(tr('Version Control'), parent)
         self.setObjectName(PANEL_NAME)
         self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        self.repo = None
-        self.status = None
-        self._stale = False
-        self.avatars = AvatarProvider(self)
+        self.repo: Repo | None = None
+        self.status: Status | None = None
+        self._stale: bool = False
+        self.avatars: AvatarProvider = AvatarProvider(self)
 
-        self.pages = QtWidgets.QStackedWidget(self)
-        self.pages.addWidget(self._no_repository_page())
-        self.pages.addWidget(self._repository_page())
+        self.pages: QtWidgets.QStackedWidget = QtWidgets.QStackedWidget(self)
+        self.pages.addWidget(self._noRepositoryPage())
+        self.pages.addWidget(self._repositoryPage())
         self.setWidget(self.pages)
 
-        self.watcher = QtCore.QFileSystemWatcher(self)
-        self.watcher.directoryChanged.connect(self.refresh_soon)
-        self.watcher.fileChanged.connect(self.refresh_soon)
-        self.timer = QtCore.QTimer(self)
+        self.watcher: QtCore.QFileSystemWatcher = QtCore.QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(self.refreshSoon)
+        self.watcher.fileChanged.connect(self.refreshSoon)
+        self.timer: QtCore.QTimer = QtCore.QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(REFRESH_DELAY)
         self.timer.timeout.connect(self.refresh)
-        self.visibilityChanged.connect(self._visibility_changed)
+        self.visibilityChanged.connect(self._visibilityChanged)
 
     # ------------------------------------------------------------------ #
-    def _no_repository_page(self):
-        page = QtWidgets.QWidget(self)
-        layout = QtWidgets.QVBoxLayout(page)
+    def _noRepositoryPage(self) -> QtWidgets.QWidget:
+        page: QtWidgets.QWidget = QtWidgets.QWidget(self)
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(page)
         layout.addStretch(1)
-        label = QtWidgets.QLabel(tr("No repository yet. QGit looks for it next to the project when you use one of "
-                                    "its commands."), page)
+        label: QtWidgets.QLabel = QtWidgets.QLabel(tr('No repository yet. QGit looks for it next to the project '
+                                                      'when you use one of its commands.'), page)
         label.setWordWrap(True)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(label)
-        button = QtWidgets.QPushButton(tr("Find the Repository"), page)
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(tr('Find the Repository'), page)
         button.clicked.connect(self.findRepositoryRequested)
-        row = QtWidgets.QHBoxLayout()
+        row: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
         row.addStretch(1)
         row.addWidget(button)
         row.addStretch(1)
@@ -76,42 +81,42 @@ class VersionControlPanel(QgsDockWidget):
         layout.addStretch(2)
         return page
 
-    def _repository_page(self):
-        page = QtWidgets.QWidget(self)
-        layout = QtWidgets.QVBoxLayout(page)
+    def _repositoryPage(self) -> QtWidgets.QWidget:
+        page: QtWidgets.QWidget = QtWidgets.QWidget(self)
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.toolbar = QtWidgets.QToolBar(page)
+        self.toolbar: QtWidgets.QToolBar = QtWidgets.QToolBar(page)
         self.toolbar.setIconSize(QtCore.QSize(16, 16))
-        self.branch_button = QtWidgets.QToolButton(self.toolbar)
-        self.branch_button.setIcon(icon("git_switch"))
-        self.branch_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.branch_button.setToolTip(tr("Switch to another branch"))
-        self.branch_button.clicked.connect(lambda: self.switchRequested.emit(""))
-        self.toolbar.addWidget(self.branch_button)
-        self.sync_label = QtWidgets.QLabel(self.toolbar)
-        self.sync_label.setContentsMargins(6, 0, 6, 0)
-        self.toolbar.addWidget(self.sync_label)
-        spacer = QtWidgets.QWidget(self.toolbar)
+        self.branchButton: QtWidgets.QToolButton = QtWidgets.QToolButton(self.toolbar)
+        self.branchButton.setIcon(icon('git_switch'))
+        self.branchButton.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.branchButton.setToolTip(tr('Switch to another branch'))
+        self.branchButton.clicked.connect(lambda: self.switchRequested.emit(''))
+        self.toolbar.addWidget(self.branchButton)
+        self.syncLabel: QtWidgets.QLabel = QtWidgets.QLabel(self.toolbar)
+        self.syncLabel.setContentsMargins(6, 0, 6, 0)
+        self.toolbar.addWidget(self.syncLabel)
+        spacer: QtWidgets.QWidget = QtWidgets.QWidget(self.toolbar)
         spacer.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Preferred)
-        self._spacer = self.toolbar.addWidget(spacer)
-        self.refresh_action = QAction(theme_icon("mActionRefresh.svg"), tr("Refresh"), self)
-        self.refresh_action.triggered.connect(self.refresh)
-        self.toolbar.addAction(self.refresh_action)
+        self._spacer: QAction = self.toolbar.addWidget(spacer)
+        self.refreshAction: QAction = QAction(themeIcon('mActionRefresh.svg'), tr('Refresh'), self)
+        self.refreshAction.triggered.connect(self.refresh)
+        self.toolbar.addAction(self.refreshAction)
         layout.addWidget(self.toolbar)
 
-        self.message = QtWidgets.QLabel(page)
+        self.message: QtWidgets.QLabel = QtWidgets.QLabel(page)
         self.message.setWordWrap(True)
         self.message.setContentsMargins(6, 4, 6, 4)
         self.message.hide()
         layout.addWidget(self.message)
 
-        self.splitter = QtWidgets.QSplitter(Qt.Orientation.Vertical, page)
-        self.history = HistoryView(self.avatars, self.splitter)
-        self.history.commitSelected.connect(self._show_details)
-        self.history.commitMenuRequested.connect(self._commit_menu)
-        self.details = CommitDetails(self.avatars, self.splitter)
+        self.splitter: QtWidgets.QSplitter = QtWidgets.QSplitter(Qt.Orientation.Vertical, page)
+        self.history: HistoryView = HistoryView(self.avatars, self.splitter)
+        self.history.commitSelected.connect(self._showDetails)
+        self.history.commitMenuRequested.connect(self._commitMenu)
+        self.details: CommitDetails = CommitDetails(self.avatars, self.splitter)
         self.splitter.addWidget(self.history)
         self.splitter.addWidget(self.details)
         self.splitter.setStretchFactor(0, 3)
@@ -119,121 +124,108 @@ class VersionControlPanel(QgsDockWidget):
         layout.addWidget(self.splitter, 1)
         return page
 
-    def add_actions(self, actions):
-        """Commands of the plugin on the panel's toolbar (before Refresh)."""
-        for action in actions:
-            self.toolbar.insertAction(self.refresh_action, action)
+    def addActions(self, actions: Iterable[QAction]) -> None:
+        '''Commands of the plugin on the panel's toolbar (before Refresh).'''
+        for action in actions: self.toolbar.insertAction(self.refreshAction, action)
 
     # ------------------------------------------------------------------ #
-    def set_repo(self, repo):
-        """Show ``repo`` (a core.repo.Repo), or the page without a repository for None."""
+    def setRepo(self, repo: Repo | None) -> None:
+        '''Show ``repo``, or the page without a repository for None.'''
         self.repo = repo
-        self.pages.setCurrentIndex(PAGE_REPO if repo is not None else PAGE_NO_REPO)
+        self.pages.setCurrentIndex(PAGE_REPO if (repo is not None) else PAGE_NO_REPO)
         self.details.clear()
         self._watch()
-        if repo is None:
-            self.history.set_repo(None)
+        if (repo is None):
+            self.history.setRepo(None)
             self.status = None
-        else:
-            self.refresh()
+        else: self.refresh()
 
-    def refresh_soon(self, *_args):
-        self.timer.start()
+    def refreshSoon(self, *_args: object) -> None: self.timer.start()
 
-    def refresh(self):
-        if self.repo is None:
-            return
-        if not self.isVisible():            # nothing to draw: catch up when shown
+    def refresh(self) -> None:
+        if (self.repo is None): return
+        if (not self.isVisible()):          # nothing to draw: catch up when shown
             self._stale = True
             return
         self._stale = False
         self.timer.stop()
-        try:
-            self.status = self.repo.status()
+        try: self.status = self.repo.status()
         except GitError as error:
             self.status = None
-            self._show_message(str(error))
-            self.history.set_repo(None)
+            self._showMessage(str(error))
+            self.history.setRepo(None)
             return
-        self._update_toolbar()
-        self.history.set_repo(self.repo)
-        error = self.history.model().error
-        self._show_message(error)
+        self._updateToolbar()
+        self.history.setRepo(self.repo)
+        self._showMessage(self.history.model().error)
         self._watch()
 
-    def _show_message(self, text):
-        self.message.setText(text or "")
+    def _showMessage(self, text: str | None) -> None:
+        self.message.setText(text or '')
         self.message.setVisible(bool(text))
 
-    def _update_toolbar(self):
-        status = self.status
-        if status.detached:
-            self.branch_button.setText("HEAD {}".format(status.sha[:7]))
+    def _updateToolbar(self) -> None:
+        status: Status | None = self.status
+        if (status is None): return
+        if (status.detached): self.branchButton.setText('HEAD {}'.format((status.sha or '')[:7]))
+        else: self.branchButton.setText(status.branch or '')
+        if (status.upstream):
+            self.syncLabel.setText('↓{}  ↑{}'.format(status.behind, status.ahead))
+            self.syncLabel.setToolTip(tr('{0}: {1} commit(s) to pull, {2} to push')
+                                      .format(status.upstream, status.behind, status.ahead))
         else:
-            self.branch_button.setText(status.branch or "")
-        if status.upstream:
-            self.sync_label.setText("↓{}  ↑{}".format(status.behind, status.ahead))
-            self.sync_label.setToolTip(tr("{0}: {1} commit(s) to pull, {2} to push")
-                                       .format(status.upstream, status.behind, status.ahead))
-        else:
-            self.sync_label.setText("")
-            self.sync_label.setToolTip("")
+            self.syncLabel.setText('')
+            self.syncLabel.setToolTip('')
 
-    def _visibility_changed(self, visible):
-        if visible and self._stale:
-            QtCore.QTimer.singleShot(0, self.refresh)
+    def _visibilityChanged(self, visible: bool) -> None:
+        if (visible and self._stale): QtCore.QTimer.singleShot(0, self.refresh)
 
-    def showEvent(self, event):
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
-        self._visibility_changed(True)          # a floating dock does not always say it became visible
+        self._visibilityChanged(True)           # a floating dock does not always say it became visible
 
-    def _watch(self):
-        """Watch the folders of .git whose change means a new state: HEAD, index, refs."""
-        old = self.watcher.directories() + self.watcher.files()
-        if old:
-            self.watcher.removePaths(old)
-        if self.repo is None:
-            return
-        git_dir = os.path.join(self.repo.root, ".git")
-        if not os.path.isdir(git_dir):      # a worktree or submodule: .git is a file; refresh by hand
-            return
-        paths = [git_dir]
-        for sub in ("refs", os.path.join("refs", "heads"), os.path.join("refs", "tags"),
-                    os.path.join("refs", "remotes")):
-            folder = os.path.join(git_dir, sub)
-            if os.path.isdir(folder):
+    def _watch(self) -> None:
+        '''Watch the folders of .git whose change means a new state: HEAD, index, refs.'''
+        old: list[str] = self.watcher.directories() + self.watcher.files()
+        if (old): self.watcher.removePaths(old)
+        if (self.repo is None): return
+        gitDir: str = os.path.join(self.repo.root, '.git')
+        if (not os.path.isdir(gitDir)): return      # a worktree or submodule: .git is a file; refresh by hand
+        paths: list[str] = [gitDir]
+        subfolders: tuple[str, ...] = ('refs', os.path.join('refs', 'heads'), os.path.join('refs', 'tags'),
+                                       os.path.join('refs', 'remotes'))
+        for sub in subfolders:
+            folder: str = os.path.join(gitDir, sub)
+            if (os.path.isdir(folder)):
                 paths.append(folder)
-                if sub.endswith("remotes") or sub.endswith("heads"):
-                    for root, dirs, _files in os.walk(folder):
-                        paths += [os.path.join(root, name) for name in dirs]
+                if (sub.endswith('remotes') or sub.endswith('heads')):
+                    for root, dirs, _files in os.walk(folder): paths += [os.path.join(root, name) for name in dirs]
         self.watcher.addPaths(paths)
 
     # ------------------------------------------------------------------ #
-    def _show_details(self, sha):
-        row = self.history.model().row_at(self.history.currentIndex())
-        if row is None or self.repo is None:
+    def _showDetails(self, sha: str) -> None:
+        row: Row | None = self.history.model().rowAt(self.history.currentIndex())
+        if (row is None or self.repo is None):
             self.details.clear()
             return
-        try:
-            self.details.show_commit(row.commit, self.repo.commit_details(sha))
+        try: self.details.showCommit(row.commit, self.repo.commitDetails(sha))
         except GitError as error:
             self.details.clear()
-            self._show_message(str(error))
+            self._showMessage(str(error))
 
-    def _commit_menu(self, sha, position):
-        row = self.history.model().row_at(self.history.model().index_of(sha))
-        if row is None:
-            return
-        commit = row.commit
-        menu = QtWidgets.QMenu(self)
-        clipboard = QtWidgets.QApplication.clipboard()
-        menu.addAction(tr("Copy SHA"), lambda: clipboard.setText(commit.sha))
-        menu.addAction(tr("Copy Message"), lambda: clipboard.setText(commit.subject))
+    def _commitMenu(self, sha: str, position: QtCore.QPoint) -> None:
+        row: Row | None = self.history.model().rowAt(self.history.model().indexOf(sha))
+        if (row is None): return
+        commit: Commit = row.commit
+        menu: QtWidgets.QMenu = QtWidgets.QMenu(self)
+        clipboard: QtGui.QClipboard = QtWidgets.QApplication.clipboard()
+        menu.addAction(tr('Copy SHA'), lambda: clipboard.setText(commit.sha))
+        menu.addAction(tr('Copy Message'), lambda: clipboard.setText(commit.subject))
         menu.addSeparator()
-        checkout = menu.addAction(icon("git_checkout"), tr("Check Out This Commit…"))
+        checkout: QAction = menu.addAction(icon('git_checkout'), tr('Check Out This Commit…'))
         checkout.triggered.connect(lambda: self.checkoutRequested.emit(commit.sha))
         for ref in commit.refs:
-            if ref.kind in ("local", "remote") and not ref.current:
-                action = menu.addAction(icon("git_switch"), tr("Switch to {0}").format(ref.name))
-                action.triggered.connect(lambda _checked=False, name=ref.name: self.switchRequested.emit(name))
+            if (ref.kind in ('local', 'remote') and not ref.current):
+                action: QAction = menu.addAction(icon('git_switch'), tr('Switch to {0}').format(ref.name))
+                action.triggered.connect(lambda _checked = False, name = ref.name: self.switchRequested.emit(name))
         menu.exec(position)

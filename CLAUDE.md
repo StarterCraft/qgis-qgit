@@ -1,8 +1,9 @@
+- Follow the mvvds code style `D:\Code\mvvds-qgis4\mvvds-package-sync\CODESTYLE.md` (camelCase modules and names, every type annotated, `if (...)`, one-line bodies on the header line, `f(x = 1)`, single quotes); `python scripts\checkStyle.py` must report 0 problems, `--fix` puts the spaces around `=` and the quotes. Never run black or `ruff format`.
 - Keep `qgit/core` free of Qt and QGIS imports: it is tested with plain Python (`python -m unittest discover -s tests`).
-- Run `tests\smoke_qgis.py` with `"C:\Program Files\QGIS 4.4.0\bin\python-qgis.bat"`, not plain Python; set `QT_QPA_FONTDIR=C:/Windows/Fonts` when passing a screenshot folder.
+- Run `tests\smokeQgis.py` with `"C:\Program Files\QGIS 4.4.0\bin\python-qgis.bat"`, not plain Python; set `QT_QPA_FONTDIR=C:/Windows/Fonts` when passing a screenshot folder.
 - Offscreen Qt draws wrong glyphs for "Sans Serif" and the system fixed font: the smoke test sets Segoe UI; garbled monospace text (SHA) in its screenshots is not a plugin bug.
 - Run git through the git CLI only (no pygit2/dulwich): a `git pull` must start the QGS Resolver merge driver, credential manager, LFS and hooks.
 - Keep the objectNames of the actions (`mActionGit...`), the toolbar (`mGitToolBar`) and the panel (`QGitPanel`): the ribbon and saved shortcuts refer to them.
-- Write source strings in English through `tr("...")` and add a Russian entry to `_RU` in `core/i18n.py`; `python scripts\check_translations.py` lists the missing ones.
+- Write source strings in English through `tr('...')` and add a Russian entry to `_RU` in `core/i18n.py`; `python scripts\checkTranslations.py` lists the missing ones.
 - Use `qgis.PyQt` imports and full Qt6 enum names (`Qt.AlignmentFlag.AlignCenter`), so the plugin runs on QGIS 3.40+ and 4.
 - Install for testing with `.\install.ps1` (junction into the QGIS4 profile).

@@ -1,17 +1,20 @@
-"""The history: commits of all branches, remote branches and tags, children before parents."""
+'''The history: commits of all branches, remote branches and tags, children before parents.'''
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-FIELD = "\x1f"
-_FORMAT = FIELD.join(("%H", "%P", "%an", "%ae", "%at", "%cn", "%ce", "%ct", "%D", "%s"))
+if (TYPE_CHECKING): from .git import Git
 
-REF_HEAD = "head"           # a detached HEAD
-REF_LOCAL = "local"
-REF_REMOTE = "remote"
-REF_TAG = "tag"
+FIELD: str = '\x1f'
+_FORMAT: str = FIELD.join(('%H', '%P', '%an', '%ae', '%at', '%cn', '%ce', '%ct', '%D', '%s'))
+
+REF_HEAD: str = 'head'          # a detached HEAD
+REF_LOCAL: str = 'local'
+REF_REMOTE: str = 'remote'
+REF_TAG: str = 'tag'
 
 
-@dataclass(frozen=True)
+@dataclass(frozen = True)
 class Ref:
     kind: str                   # REF_HEAD / REF_LOCAL / REF_REMOTE / REF_TAG
     name: str                   # short: "master", "origin/master", "v1.0"
@@ -21,125 +24,111 @@ class Ref:
 @dataclass
 class Commit:
     sha: str
-    parents: tuple
-    author_name: str
-    author_email: str
-    author_time: int
-    committer_name: str
-    committer_email: str
-    commit_time: int
+    parents: tuple[str, ...]
+    authorName: str
+    authorEmail: str
+    authorTime: int
+    committerName: str
+    committerEmail: str
+    commitTime: int
     subject: str
-    refs: list = field(default_factory=list)
+    refs: list[Ref] = field(default_factory = list)
 
     @property
-    def short(self):
-        return self.sha[:7]
+    def short(self) -> str: return self.sha[:7]
 
     @property
-    def is_merge(self):
-        return len(self.parents) > 1
+    def isMerge(self) -> bool: return len(self.parents) > 1
 
 
 @dataclass
 class FileChange:
     status: str                 # A, M, D, R, C, T (first letter of git's status)
     path: str
-    old_path: str = None        # renamed or copied from
+    oldPath: str | None = None  # renamed or copied from
 
 
 @dataclass
 class CommitDetails:
     message: str
-    files: list
+    files: list[FileChange]
 
 
-def parse_refs(text):
-    """Refs from ``%D`` with ``--decorate=full``: ``HEAD -> refs/heads/master, tag: refs/tags/v1, ...``."""
-    refs = []
-    for item in (part.strip() for part in text.split(",")):
-        if not item:
+def parseRefs(text: str) -> list[Ref]:
+    '''Refs from ``%D`` with ``--decorate=full``: ``HEAD -> refs/heads/master, tag: refs/tags/v1, ...``.'''
+    refs: list[Ref] = []
+    for item in (part.strip() for part in text.split(',')):
+        if (not item): continue
+        current: bool = False
+        if (item == 'HEAD'):
+            refs.append(Ref(REF_HEAD, 'HEAD', True))
             continue
-        current = False
-        if item == "HEAD":
-            refs.append(Ref(REF_HEAD, "HEAD", True))
-            continue
-        if item.startswith("HEAD -> "):
-            item, current = item[len("HEAD -> "):], True
-        if item.startswith("tag: "):
-            item = item[len("tag: "):]
-        if item.startswith("refs/heads/"):
-            refs.append(Ref(REF_LOCAL, item[len("refs/heads/"):], current))
-        elif item.startswith("refs/remotes/"):
-            name = item[len("refs/remotes/"):]
-            if not name.endswith("/HEAD"):              # origin/HEAD only points to the default branch
-                refs.append(Ref(REF_REMOTE, name))
-        elif item.startswith("refs/tags/"):
-            refs.append(Ref(REF_TAG, item[len("refs/tags/"):]))
+        if (item.startswith('HEAD -> ')): item, current = item[len('HEAD -> '):], True
+        if (item.startswith('tag: ')): item = item[len('tag: '):]
+        if (item.startswith('refs/heads/')): refs.append(Ref(REF_LOCAL, item[len('refs/heads/'):], current))
+        elif (item.startswith('refs/remotes/')):
+            name: str = item[len('refs/remotes/'):]
+            if (not name.endswith('/HEAD')): refs.append(Ref(REF_REMOTE, name))    # origin/HEAD: the default branch
+        elif (item.startswith('refs/tags/')): refs.append(Ref(REF_TAG, item[len('refs/tags/'):]))
     return refs
 
 
-def parse_log(text):
-    commits = []
-    for record in text.split("\0"):
-        record = record.lstrip("\n")
-        if not record:
-            continue
-        values = record.split(FIELD)
-        if len(values) < 10:
-            continue
-        sha, parents, an, ae, at, cn, ce, ct, decorations = values[:9]
-        subject = FIELD.join(values[9:])
-        commits.append(Commit(sha, tuple(parents.split()), an, ae, int(at or 0), cn, ce, int(ct or 0), subject,
-                              parse_refs(decorations)))
+def parseLog(text: str) -> list[Commit]:
+    commits: list[Commit] = []
+    record: str
+    for record in text.split('\0'):
+        record = record.lstrip('\n')
+        if (not record): continue
+        values: list[str] = record.split(FIELD)
+        if (len(values) < 10): continue
+        # %H %P %an %ae %at %cn %ce %ct %D %s (the subject may hold the separator itself)
+        commits.append(Commit(values[0], tuple(values[1].split()), values[2], values[3], int(values[4] or 0),
+                              values[5], values[6], int(values[7] or 0), FIELD.join(values[9:]),
+                              parseRefs(values[8])))
     return commits
 
 
-def has_head(git):
-    return git.run(["rev-parse", "--verify", "-q", "HEAD"], check=False, read_only=True)[0] == 0
+def hasHead(git: 'Git') -> bool:
+    return git.run(['rev-parse', '--verify', '-q', 'HEAD'], check = False, readOnly = True)[0] == 0
 
 
-def load_log(git, max_count=1000, skip=0, all_refs=True):
-    """Up to ``max_count`` commits after the first ``skip``, in topological order (children first).
+def loadLog(git: 'Git', maxCount: int = 1000, skip: int = 0, allRefs: bool = True) -> list[Commit]:
+    '''Up to ``maxCount`` commits after the first ``skip``, in topological order (children first).
 
-    With ``all_refs`` the history of every branch, remote branch and tag, else only of HEAD.
-    """
-    revisions = ["HEAD"] if has_head(git) else []
-    if all_refs:
-        revisions += ["--branches", "--remotes", "--tags"]
-    if not revisions:
-        return []
-    args = ["log", "--topo-order", "-z", "--decorate=full", "--decorate-refs-exclude=refs/stash",
-            "--format=" + _FORMAT, "--max-count={}".format(max_count)]
-    if skip:
-        args.append("--skip={}".format(skip))
-    code, out, _err = git.run(args + revisions + ["--"], check=False, read_only=True)
-    if code != 0:               # e.g. a repository without any commit yet
-        return []
-    return parse_log(out)
+    With ``allRefs`` the history of every branch, remote branch and tag, else only of HEAD.
+    '''
+    revisions: list[str] = ['HEAD'] if (hasHead(git)) else []
+    if (allRefs): revisions += ['--branches', '--remotes', '--tags']
+    if (not revisions): return []
+    args: list[str] = ['log', '--topo-order', '-z', '--decorate=full', '--decorate-refs-exclude=refs/stash',
+                       '--format=' + _FORMAT, '--max-count={}'.format(maxCount)]
+    if (skip): args.append('--skip={}'.format(skip))
+    result: tuple[int, str | bytes, str] = git.run(args + revisions + ['--'], check = False, readOnly = True)
+    if (result[0] != 0): return []  # e.g. a repository without any commit yet
+    return parseLog(str(result[1]))
 
 
-def parse_name_status(text):
-    tokens = text.split("\0")
-    files = []
-    index = 0
-    while index < len(tokens):
-        status = tokens[index].strip()
+def parseNameStatus(text: str) -> list[FileChange]:
+    tokens: list[str] = text.split('\0')
+    files: list[FileChange] = []
+    index: int = 0
+    while (index < len(tokens)):
+        status: str = tokens[index].strip()
         index += 1
-        if not status:
-            continue
-        letter = status[0]
-        if letter in "RC" and index + 1 < len(tokens):
+        if (not status): continue
+        letter: str = status[0]
+        if (letter in 'RC' and index + 1 < len(tokens)):
             files.append(FileChange(letter, tokens[index + 1], tokens[index]))
             index += 2
-        elif index < len(tokens):
+        elif (index < len(tokens)):
             files.append(FileChange(letter, tokens[index]))
             index += 1
     return files
 
 
-def commit_details(git, sha):
-    """Full message and the files changed (against the first parent for a merge)."""
-    message = git.output(["show", "-s", "--format=%B", sha], read_only=True).rstrip("\n")
-    changes = git.output(["show", "-m", "--first-parent", "-M", "--format=", "--name-status", "-z", sha],
-                         read_only=True)
-    return CommitDetails(message, parse_name_status(changes))
+def commitDetails(git: 'Git', sha: str) -> CommitDetails:
+    '''Full message and the files changed (against the first parent for a merge).'''
+    message: str = git.output(['show', '-s', '--format=%B', sha], readOnly = True).rstrip('\n')
+    changes: str = git.output(['show', '-m', '--first-parent', '-M', '--format=', '--name-status', '-z', sha],
+                              readOnly = True)
+    return CommitDetails(message, parseNameStatus(changes))
