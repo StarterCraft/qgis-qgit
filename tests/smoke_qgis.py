@@ -17,6 +17,10 @@ from qgis.core import QgsApplication  # noqa: E402
 
 app = QgsApplication([], True, tempfile.mkdtemp())
 app.initQgis()
+if sys.platform == "win32":
+    # offscreen Qt maps the default "Sans Serif" to a font with wrong glyphs: name a real one
+    from qgis.PyQt.QtGui import QFont  # noqa: E402
+    app.setFont(QFont("Segoe UI", 9))
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal  # noqa: E402
 from qgis.PyQt.QtWidgets import QMainWindow, QToolBar  # noqa: E402
@@ -163,10 +167,8 @@ check(plugin.repo is not None and os.path.normcase(plugin.repo.root) == os.path.
       "the root is found above the project home")
 check(len(asked) == 1, "found without asking")
 check(stored() == "..", "kept in the project relative to it: {!r}".format(stored()))
-check(plugin.panel.pages.currentIndex() == PAGE_REPO and plugin.panel.branch_label.text().startswith("master"),
-      "the panel shows the repository: {!r}".format(plugin.panel.branch_label.text()))
+check(plugin.panel.pages.currentIndex() == PAGE_REPO, "the panel shows the repository")
 check(iface.bar.currentItem() is not None, "a not-ready action leaves a message")
-shot(window, "panel-repo") if plugin.panel.isVisible() else None
 
 # reopened: the kept root is used at once, without a command
 QgsProject.instance().write(project_path)
@@ -195,6 +197,152 @@ check(len(asked) == 3 and plugin.repo is not None and stored() == "../репоз
       "a folder without a repository is refused")
 plugin.actions["mActionGitPluginConfig"].trigger()
 check(len(asked) == 3, "plugin settings do not need a repository")
+
+# ---- the history graph ------------------------------------------------------------ #
+import time  # noqa: E402
+
+from qgit.core.repo import Repo  # noqa: E402
+from qgit.ui.history_view import COL_MESSAGE  # noqa: E402
+
+AUTHORS = {"vg": ("Владислав Голубев", "vladislav@example.com"), "sd": ("Степан Дубровский", "stepan@example.com"),
+           "mk": ("Михаил Кузнецов", "mikhail@example.com")}
+clock = [1733300000]
+
+
+def run_git(cwd, *args, who="vg"):
+    name, email = AUTHORS[who]
+    clock[0] += 1800
+    env = dict(os.environ, GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_NAME=name,
+               GIT_COMMITTER_EMAIL=email, GIT_AUTHOR_DATE="{} +0300".format(clock[0]),
+               GIT_COMMITTER_DATE="{} +0300".format(clock[0]))
+    return subprocess.run([find_git(), "-c", "init.defaultBranch=master", "-c", "core.autocrlf=false"] + list(args),
+                          cwd=cwd, env=env, capture_output=True, check=True).stdout.decode("utf-8").strip()
+
+
+def commit(cwd, message, who="vg", name=None):
+    path = os.path.join(cwd, name or "{}.txt".format(who))
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(message + "\n")
+    run_git(cwd, "add", "-A", who=who)
+    run_git(cwd, "commit", "-q", "-m", message, who=who)
+
+
+remote = os.path.join(tmp, "origin.git")
+mine = os.path.join(tmp, "история")
+theirs = os.path.join(tmp, "коллега")
+run_git(tmp, "init", "-q", "--bare", remote)
+run_git(tmp, "clone", "-q", remote, mine)
+commit(mine, "йоу йоу карты", "sd")
+run_git(mine, "push", "-q", "-u", "origin", "master")
+run_git(tmp, "clone", "-q", remote, theirs)
+run_git(mine, "switch", "-q", "-c", "ландшафт")
+commit(mine, "Полное обновление ландшафта", "mk", "landscape.txt")
+run_git(mine, "switch", "-q", "master")
+commit(mine, "Актуализация данных о рабочих местах", "vg")
+run_git(mine, "merge", "-q", "--no-ff", "-m", "Merge branch 'ландшафт'", "ландшафт")
+commit(theirs, "Подсчитан генплан", "sd")
+run_git(theirs, "push", "-q")
+run_git(mine, "fetch", "-q")
+run_git(mine, "merge", "-q", "--no-ff", "-m", "Merge remote-tracking branch 'origin/master'", "origin/master")
+run_git(mine, "push", "-q")
+run_git(mine, "tag", "v0.1")
+run_git(mine, "switch", "-q", "-c", "эксперимент", "HEAD~1")
+commit(mine, "Пробная тема карты", "mk", "theme.txt")
+run_git(mine, "switch", "-q", "master")
+for message, who in (("Карты обоснования ячеек", "sd"), ("удалил жд из ячеек", "sd"),
+                     ("Карты для типичных ячеек", "vg"), ("Исправление отображения СИ", "vg")):
+    commit(mine, message, who)
+run_git(mine, "push", "-q")
+commit(mine, "Строительное использование", "vg")
+commit(mine, "Стили строительного использования", "vg")
+
+panel = plugin.panel
+panel.setFloating(True)
+panel.resize(1250, 640)
+panel.show()
+panel.set_repo(Repo(mine))
+app.processEvents()
+model = panel.history.model()
+subjects = [row.commit.subject for row in model.rows]
+check(len(model.rows) == 13 and model.error is None, "history: {} commits {}".format(len(model.rows), model.error))
+check(model.rows[0].commit.subject == "Стили строительного использования" and model.rows[0].lane == 0,
+      "HEAD on top, lane 0")
+check(all(row.lane == 0 for row in model.rows if row.on_head_line), "the HEAD line is straight in lane 0")
+check(model.lanes >= 2, "branches use more lanes: {}".format(model.lanes))
+check(panel.branch_button.text() == "master" and "↑2" in panel.sync_label.text(),
+      "toolbar: {!r} {!r}".format(panel.branch_button.text(), panel.sync_label.text()))
+check(not panel.history.compact, "wide layout when wide")
+panel.history.setCurrentIndex(model.index_of(model.rows[2].commit.sha))
+app.processEvents()
+check(panel.details.files.topLevelItemCount() == 1 and
+      panel.details.message.toPlainText() == "Исправление отображения СИ", "details of the selected commit")
+shot(panel, "graph-wide")
+
+panel.resize(400, 720)
+app.processEvents()
+check(panel.history.compact, "compact layout when narrow")
+shot(panel, "graph-compact")
+
+# a new commit outside QGIS: the watcher refreshes the panel
+commit(mine, "Определение слоя строительного использования", "vg")
+deadline = time.time() + 5
+while time.time() < deadline and len(model.rows) < 14:
+    app.processEvents()
+    time.sleep(0.05)
+check(len(model.rows) == 14 and model.rows[0].commit.subject.startswith("Определение"),
+      "a commit made elsewhere shows up by itself")
+check(panel.history.currentIndex().isValid() and
+      panel.history.model().row_at(panel.history.currentIndex()).commit.subject == "Исправление отображения СИ",
+      "the selection is kept after a refresh")
+shot(panel, "graph-compact-refreshed")
+panel.history.setCurrentIndex(panel.history.model().index(0, COL_MESSAGE))
+panel.hide()
+commit(mine, "Пока панель скрыта", "vg")
+time.sleep(0.6)
+app.processEvents()
+check(len(model.rows) == 14, "a hidden panel does not run git")
+panel.show()
+deadline = time.time() + 2
+while time.time() < deadline and len(model.rows) < 15:
+    app.processEvents()
+    time.sleep(0.05)
+check(len(model.rows) == 15, "shown again, it catches up")
+
+# many parallel branches in a narrow panel: the graph is squeezed, the messages keep their room
+from qgit.ui import painting  # noqa: E402
+from qgit.ui.history_view import COL_GRAPH, GRAPH_SHARE_COMPACT  # noqa: E402
+
+branchy = os.path.join(tmp, "много-веток")
+run_git(tmp, "init", "-q", branchy)
+commit(branchy, "Начало", "vg")
+for number in range(12):
+    run_git(branchy, "switch", "-q", "-c", "участник-{}".format(number), "master")
+    commit(branchy, "Работа участника {}".format(number), ("sd", "mk")[number % 2], "work{}.txt".format(number))
+run_git(branchy, "switch", "-q", "master")
+for number in range(12):
+    run_git(branchy, "merge", "-q", "--no-ff", "-m", "Слияние участника {}".format(number), "участник-{}".format(number))
+panel.resize(340, 640)
+panel.set_repo(Repo(branchy))
+app.processEvents()
+view = panel.history
+viewport_width = view.viewport().width()
+widest = view.metrics().width(view.model().lanes)
+check(view.compact and view.model().lanes >= 10, "narrow with {} lanes".format(view.model().lanes))
+check(view.isColumnHidden(COL_GRAPH) and view.header().sectionSize(COL_MESSAGE) >= viewport_width - 2,
+      "compact: the graph is drawn in the message cell")
+check(widest <= viewport_width * GRAPH_SHARE_COMPACT + 1 and view.metrics().lane_width < painting.COMPACT.lane_width,
+      "graph squeezed: {} of {} px, lanes {:.1f} px".format(widest, viewport_width, view.metrics().lane_width))
+check(painting.fit(painting.COMPACT, 30, 200).avatars is False, "nodes too small for an avatar are dots")
+top_row = view.model().rows[0]
+check(view.metrics().width(top_row.width) < widest / 2,
+      "the text of a row follows its own lanes ({} lanes on top, {} at most)".format(top_row.width,
+                                                                                  view.model().lanes))
+view.scrollToBottom()
+shot(panel, "graph-many-lanes-narrow")
+panel.resize(1250, 640)
+app.processEvents()
+check(not view.compact and view.metrics().avatars, "widened: the wide layout with avatars again")
+shot(panel, "graph-many-lanes-wide")
 
 plugin.unload()
 app.processEvents()

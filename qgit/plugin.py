@@ -88,14 +88,21 @@ class QGitPlugin:
                 self.toolbar.addAction(action)
             self.actions[name] = action
 
+        self.panel.add_actions([self.actions["mActionGitPull"], self.actions["mActionGitPush"]])
+        self.panel.switchRequested.connect(lambda _branch: self._not_ready("mActionGitSwitch"))
+        self.panel.checkoutRequested.connect(lambda _sha: self._not_ready("mActionGitCheckout"))
+
         self.iface.projectRead.connect(self.load_project_repo)
         self.iface.newProjectCreated.connect(self.load_project_repo)
+        QgsProject.instance().projectSaved.connect(self.panel.refresh_soon)     # the project file changed
         self.load_project_repo()            # the plugin enabled while a project is open
 
     def unload(self):
-        for signal in (self.iface.projectRead, self.iface.newProjectCreated):
+        for signal, slot in ((self.iface.projectRead, self.load_project_repo),
+                             (self.iface.newProjectCreated, self.load_project_repo),
+                             (QgsProject.instance().projectSaved, self.panel.refresh_soon)):
             try:
-                signal.disconnect(self.load_project_repo)
+                signal.disconnect(slot)
             except (TypeError, RuntimeError):
                 pass
         for item in self.menu_items:

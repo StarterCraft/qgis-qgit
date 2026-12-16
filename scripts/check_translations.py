@@ -24,11 +24,18 @@ for path in sorted(glob.glob(os.path.join(ROOT, "qgit", "**", "*.py"), recursive
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args:
             texts.append(literal(node.args[0]))
-        # tables of actions in plugin.py: tuples whose 3rd and 4th items go through tr()
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "ACTIONS" for t in node.targets):
+        # tables whose texts go through tr() later
+        if not isinstance(node, ast.Assign):
+            continue
+        names = {getattr(target, "id", None) for target in node.targets}
+        if "ACTIONS" in names:          # plugin.py: the 3rd and 4th items of each entry
             for entry in node.value.elts:
                 if len(entry.elts) > 3:
                     texts += [literal(entry.elts[2]), literal(entry.elts[3])]
+        if "HEADERS" in names:          # column titles
+            texts += [literal(item) for item in node.value.elts]
+        if "STATUS_NAMES" in names:     # a dict: its values
+            texts += [literal(item) for item in node.value.values]
     for text in texts:
         if text is not None and text not in _RU and text not in missing:
             missing.append(text)
