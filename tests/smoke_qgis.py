@@ -110,9 +110,91 @@ panel_action.trigger()
 app.processEvents()
 check(not plugin.panel.isVisible() and not panel_action.isChecked(), "panel action hides the panel")
 
+# ---- the repository of the project --------------------------------------------- #
+import subprocess  # noqa: E402
+
+import qgit.plugin  # noqa: E402
+from qgis.core import QgsProject  # noqa: E402
+from qgit.core import discovery  # noqa: E402
+from qgit.core.git import find_git  # noqa: E402
+from qgit.ui.panel import PAGE_NO_REPO, PAGE_REPO  # noqa: E402
+
+asked = []
+answer = {"folder": ""}
+
+
+def fake_dialog(_parent, title, start):
+    asked.append(start)
+    return answer["folder"]
+
+
+qgit.plugin.QFileDialog.getExistingDirectory = staticmethod(fake_dialog)
+qgit.plugin.QMessageBox.warning = staticmethod(lambda *args: None)
+
+
+def stored():
+    return QgsProject.instance().readEntry(discovery.PROJECT_SCOPE, discovery.PROJECT_KEY, "")[0]
+
+
+tmp = tempfile.mkdtemp(prefix="qgit-smoke-")
+repo_dir = os.path.join(tmp, "репозиторий")
+project_dir = os.path.join(repo_dir, "проекты")
+os.makedirs(project_dir)
+subprocess.run([find_git(), "-c", "init.defaultBranch=master", "init", "-q", repo_dir], check=True)
+outside_dir = os.path.join(tmp, "вне")
+os.makedirs(outside_dir)
+
+# a new project, never saved: nothing happens until a command; then the user is asked (and cancels)
+QgsProject.instance().clear()
+iface.newProjectCreated.emit()
+check(plugin.repo is None and plugin.panel.pages.currentIndex() == PAGE_NO_REPO and not asked,
+      "a project without a root: nothing happens")
+plugin.actions["mActionGitPull"].trigger()
+check(len(asked) == 1 and plugin.repo is None and stored() == "", "unsaved project: asks, cancel keeps nothing")
+
+# a project saved inside the repository: found by itself, kept relative to the project
+project_path = os.path.join(project_dir, "город.qgs")
+QgsProject.instance().write(project_path)
+iface.projectRead.emit()
+check(plugin.repo is None and len(asked) == 1, "opening a project without a root does not look for it")
 plugin.actions["mActionGitPull"].trigger()
 app.processEvents()
+check(plugin.repo is not None and os.path.normcase(plugin.repo.root) == os.path.normcase(repo_dir),
+      "the root is found above the project home")
+check(len(asked) == 1, "found without asking")
+check(stored() == "..", "kept in the project relative to it: {!r}".format(stored()))
+check(plugin.panel.pages.currentIndex() == PAGE_REPO and plugin.panel.branch_label.text().startswith("master"),
+      "the panel shows the repository: {!r}".format(plugin.panel.branch_label.text()))
 check(iface.bar.currentItem() is not None, "a not-ready action leaves a message")
+shot(window, "panel-repo") if plugin.panel.isVisible() else None
+
+# reopened: the kept root is used at once, without a command
+QgsProject.instance().write(project_path)
+QgsProject.instance().clear()
+iface.newProjectCreated.emit()
+check(plugin.repo is None, "a new project forgets the repository")
+QgsProject.instance().read(project_path)
+iface.projectRead.emit()
+check(plugin.repo is not None and len(asked) == 1, "a reopened project uses its root at once")
+
+# a project outside any repository: asked; a folder inside the repository is enough
+outside_project = os.path.join(outside_dir, "карта.qgs")
+QgsProject.instance().clear()
+QgsProject.instance().write(outside_project)
+iface.projectRead.emit()
+answer["folder"] = project_dir
+plugin.actions["mActionGitPush"].trigger()
+check(len(asked) == 2 and plugin.repo is not None and os.path.normcase(plugin.repo.root) == os.path.normcase(repo_dir),
+      "outside a repository: asked, the folder above the answer is used")
+check(stored() == "../репозиторий", "kept relative to the project: {!r}".format(stored()))
+
+# set by hand: a folder without a repository changes nothing
+answer["folder"] = outside_dir
+plugin.actions["mActionGitSetRepoRoot"].trigger()
+check(len(asked) == 3 and plugin.repo is not None and stored() == "../репозиторий",
+      "a folder without a repository is refused")
+plugin.actions["mActionGitPluginConfig"].trigger()
+check(len(asked) == 3, "plugin settings do not need a repository")
 
 plugin.unload()
 app.processEvents()

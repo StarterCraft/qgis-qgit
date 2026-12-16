@@ -82,6 +82,21 @@ _RU = {
     "No repository yet. QGit looks for it next to the project when you use one of its commands.":
         "Репозиторий пока не выбран. QGit найдёт его рядом с проектом, когда вы воспользуетесь любой его командой.",
     "Find the Repository": "Найти репозиторий",
+    "Repository": "Репозиторий",
+    "Branch": "Ветка",
+    "Upstream": "Удалённая ветка",
+    "Changed files": "Изменённых файлов",
+    "Refresh": "Обновить",
+    "detached HEAD at {0}": "отделённый HEAD на {0}",
+    "no commits yet": "коммитов пока нет",
+    "none": "нет",
+    "The history graph comes in the next alpha stage.": "Граф истории появится на следующем этапе альфы.",
+    # the repository of the project
+    "Where is the git repository of this project?": "Где git-репозиторий этого проекта?",
+    "There is no git repository in {0} or in the folders above it.":
+        "В папке {0} и в папках выше нет git-репозитория.",
+    "Repository: {0}. Save the project to keep it there.":
+        "Репозиторий: {0}. Сохраните проект, чтобы он запомнился.",
     # messages
     "{0}: not implemented yet in this alpha.": "{0}: в этой альфа-версии ещё не готово.",
 }
