@@ -1,0 +1,87 @@
+"""Tiny dictionary-based i18n (English base, Russian translation), no Qt needed.
+
+The same approach as QGS Resolver: no .ts/.qm toolchain for the alpha. The language
+is QGIS's (``locale/userLocale``) inside QGIS, otherwise the system UI language;
+``QGIT_LANG`` overrides both (tests).
+"""
+
+import locale
+import os
+import sys
+
+_LANG = None
+
+
+def set_language(code):
+    global _LANG
+    _LANG = (code or "en")[:2].lower()
+
+
+def language():
+    global _LANG
+    if _LANG is None:
+        _LANG = _detect()
+    return _LANG
+
+
+def _detect():
+    env = os.environ.get("QGIT_LANG")
+    if env:
+        return env[:2].lower()
+    if "qgis.core" in sys.modules:
+        try:
+            from qgis.core import QgsSettings
+            value = QgsSettings().value("locale/userLocale", "") or ""
+            if value:
+                return str(value)[:2].lower()
+        except Exception:  # noqa: BLE001 - any failure falls back to the system
+            pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            return {0x19: "ru"}.get(lang_id & 0x3FF, "en")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        code = locale.getlocale()[0] or ""
+    except ValueError:
+        code = ""
+    return (code or os.environ.get("LANG", "en"))[:2].lower()
+
+
+def tr(text):
+    if language() == "ru":
+        return _RU.get(text, text)
+    return text
+
+
+_RU = {
+    # actions
+    "Version Control Panel": "Панель системы управления версиями",
+    "Show or hide the version control panel": "Показать или скрыть панель системы управления версиями",
+    "Pull": "Получить (pull)",
+    "Get the new commits of the remote branch and merge them": "Получить новые коммиты удалённой ветки и слить их",
+    "Push": "Отправить (push)",
+    "Send your commits to the remote branch": "Отправить ваши коммиты в удалённую ветку",
+    "Commit…": "Зафиксировать (commit)…",
+    "Commit the staged changes": "Зафиксировать подготовленные изменения",
+    "Switch Branch…": "Переключить ветку…",
+    "Switch to another branch": "Переключиться на другую ветку",
+    "Check Out Commit…": "Перейти к коммиту…",
+    "Put the working tree at a commit (detached HEAD)": "Перевести рабочую копию на коммит (detached HEAD)",
+    "Set Repository Root…": "Указать корень репозитория…",
+    "Choose the folder of the git repository of this project": "Выбрать папку git-репозитория этого проекта",
+    "Repository Settings…": "Настройки репозитория…",
+    "Author, remotes and pull strategy of this repository": "Автор, удалённые репозитории и стратегия pull этого репозитория",
+    "QGit Settings…": "Настройки QGit…",
+    "Git program, avatars, history graph": "Программа git, аватарки, граф истории",
+    "Git": "Git",
+    # panel
+    "Version Control": "Система управления версиями",
+    "No repository yet. QGit looks for it next to the project when you use one of its commands.":
+        "Репозиторий пока не выбран. QGit найдёт его рядом с проектом, когда вы воспользуетесь любой его командой.",
+    "Find the Repository": "Найти репозиторий",
+    # messages
+    "{0}: not implemented yet in this alpha.": "{0}: в этой альфа-версии ещё не готово.",
+}

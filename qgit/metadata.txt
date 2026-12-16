@@ -1,0 +1,19 @@
+[general]
+name=QGit
+qgisMinimumVersion=3.40
+qgisMaximumVersion=4.99
+description=Git for QGIS projects: a version control panel with the history graph, pull, push, commit and branches.
+version=0.1.0-alpha
+author=Vladislav Golubev
+email=
+about=Work with the git repository of a QGIS project without leaving QGIS. The Version Control panel shows the history as a graph with author avatars (Gravatar, overridable per email), the working tree changes and a commit box. Pull, push, switching branches and checking out commits are one click away. Before a pull that changes the open project, QGit warns you and, with the QGS Resolver plugin installed, tells you what will change in it. The repository root is found next to the project and remembered in the project file.
+tracker=https://github.com/StarterCraft/qgis-qgit/issues
+repository=https://github.com/StarterCraft/qgis-qgit
+homepage=https://github.com/StarterCraft/qgis-qgit
+tags=git,version control,vcs,history,branch,commit,pull,push,project
+category=Plugins
+icon=icon.svg
+experimental=True
+deprecated=False
+server=False
+hasProcessingProvider=no
