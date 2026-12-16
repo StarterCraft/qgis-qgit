@@ -89,6 +89,81 @@ plugin.initGui()
 assert plugin.panel is not None
 window: QMainWindow = iface.mainWindow()
 
+# ---- a stand-in for Gravatar and GitHub: the test never goes online -------------- #
+import threading  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+from urllib.parse import SplitResult, parse_qs, urlsplit  # noqa: E402
+
+from qgis.core import QgsSettings  # noqa: E402
+from qgis.PyQt.QtCore import QBuffer, QByteArray, QIODevice  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
+
+from qgit.core import avatarSource  # noqa: E402
+from qgit.ui.avatars import AvatarProvider  # noqa: E402
+
+
+def pngBytes(color: str, width: int = 64, height: int = 64) -> bytes:
+    image: QImage = QImage(width, height, QImage.Format.Format_ARGB32)
+    image.fill(QColor(color))
+    data: QByteArray = QByteArray()
+    buffer: QBuffer = QBuffer(data)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, 'PNG')
+    buffer.close()
+    return bytes(data)
+
+
+RED: str = '#d02020'
+GREEN: str = '#20a020'
+RETRO: str = '#8080ff'
+GITHUB: str = '#202020'
+WEB: str = '#ffcc00'
+PICTURES: dict[str, bytes] = {avatarSource.emailHash('vladislav@example.com'): pngBytes(RED),
+                              avatarSource.emailHash('stepan@example.com'): pngBytes(GREEN)}
+served: list[str] = []
+
+
+class FakeAvatarServer(BaseHTTPRequestHandler):
+
+    def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
+        parts: SplitResult = urlsplit(self.path)
+        served.append(parts.path)
+        query: dict[str, list[str]] = parse_qs(parts.query)
+        body: bytes | None = None
+        if (parts.path.startswith('/avatar/')):
+            body = PICTURES.get(parts.path.rsplit('/', 1)[-1])
+            if (body is None and query.get('d') != ['404']): body = pngBytes(RETRO)
+        elif (parts.path.startswith('/u/')): body = pngBytes(GITHUB)
+        elif (parts.path == '/web.png'): body = pngBytes(WEB)
+        if (body is None):
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args: object) -> None: pass  # noqa: N802 - the name http.server calls
+
+
+server: ThreadingHTTPServer = ThreadingHTTPServer(('127.0.0.1', 0), FakeAvatarServer)
+threading.Thread(target = server.serve_forever, daemon = True).start()
+SERVER: str = 'http://127.0.0.1:{}'.format(server.server_address[1])
+avatarDir: str = tempfile.mkdtemp(prefix = 'qgit-avatars-')
+
+
+def useFakeServer(provider: AvatarProvider) -> AvatarProvider:
+    provider.cacheDir = os.path.join(avatarDir, 'cache')
+    provider.customDir = os.path.join(avatarDir, 'custom')
+    provider.gravatarBase = SERVER + '/avatar/'
+    provider.githubBase = SERVER + '/u/'
+    return provider
+
+
+useFakeServer(plugin.panel.avatars)
+
 names: list[str] = [action.objectName() for action in window.findChildren(QAction)
                     if (action.objectName().startswith('mActionGit'))]
 check(sorted(names) == sorted(EXPECTED), 'actions by objectName {}'.format(names))
@@ -349,6 +424,102 @@ panel.resize(1250, 640)
 app.processEvents()
 check(not view.compact and view.metrics().avatars, 'widened: the wide layout with avatars again')
 shot(panel, 'graph-many-lanes-wide')
+
+# ---- avatars ---------------------------------------------------------------------- #
+from qgis.PyQt import QtWidgets  # noqa: E402
+from collections.abc import Callable  # noqa: E402
+
+from qgit.ui.avatars import SETTINGS_FALLBACK, SETTINGS_ONLINE, SETTINGS_OVERRIDES  # noqa: E402
+
+
+def waitFor(condition: Callable[[], bool], seconds: float = 5) -> bool:
+    deadline: float = time.time() + seconds
+    while (time.time() < deadline and not condition()):
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+    return condition()
+
+
+def colorOf(image: QImage | None) -> str | None:
+    return None if (image is None) else image.pixelColor(image.width() // 2, image.height() // 2).name()
+
+
+avatars: AvatarProvider = panel.avatars
+panel.resize(1250, 640)
+panel.setRepo(Repo(mine))
+app.processEvents()
+check(waitFor(lambda: not avatars.isWaiting()), 'avatars downloaded: {}'.format(sorted(set(served))))
+check(colorOf(avatars.image('vladislav@example.com')) == RED, 'a Gravatar picture')
+check(colorOf(avatars.image('mikhail@example.com')) == RETRO, 'an address without Gravatar: the retro picture')
+check(len([name for name in os.listdir(avatars.cacheDir) if (name.endswith('.png'))]) == 3,
+      'the pictures are kept in the cache folder')
+check(waitFor(lambda: model.rowCount() > 0), 'the history is shown with avatars')
+shot(panel, 'graph-avatars')
+
+askedBefore: int = len(served)
+fresh: AvatarProvider = useFakeServer(AvatarProvider())
+check(colorOf(fresh.image('vladislav@example.com')) == RED and not fresh.isWaiting() and len(served) == askedBefore,
+      'a new session takes the pictures from the cache without asking again')
+QgsSettings().setValue(SETTINGS_FALLBACK, avatarSource.FALLBACK_INITIALS)
+fresh.reloadSettings()
+check(fresh.image('mikhail@example.com') is None and waitFor(lambda: not fresh.isWaiting()) and
+      fresh.image('mikhail@example.com') is None, 'the initials fallback: no picture for an address without Gravatar')
+check(any(name.endswith('.none') for name in os.listdir(fresh.cacheDir)), 'a missing picture is remembered')
+QgsSettings().setValue(SETTINGS_ONLINE, False)
+fresh.reloadSettings()
+askedBefore = len(served)
+check(fresh.image('nobody@example.com') is None and not fresh.isWaiting() and len(served) == askedBefore,
+      'online avatars turned off: nothing is asked')
+QgsSettings().remove(SETTINGS_ONLINE)
+QgsSettings().remove(SETTINGS_FALLBACK)
+
+github: str = '1234567+octo@users.noreply.github.com'
+avatars.image(github)
+check(waitFor(lambda: colorOf(avatars.image(github)) == GITHUB) and '/u/1234567' in served,
+      'a GitHub noreply address: the avatar of the GitHub account')
+
+# overrides through the menu of the avatar in the details
+vladislavRow: Row = next(row for row in model.rows if (row.commit.authorEmail == 'vladislav@example.com'))
+panel.history.setCurrentIndex(model.indexOf(vladislavRow.commit.sha))
+app.processEvents()
+details: QWidget = panel.details
+picturePath: str = os.path.join(avatarDir, 'моя фотография.png')
+with open(picturePath, 'wb') as handle: handle.write(pngBytes('#0050ff', 600, 400))
+
+
+def fakeOpen(*_args: object, **_options: object) -> tuple[str, str]: return picturePath, ''
+
+
+answers: list[str] = []
+
+
+def fakeText(*_args: object, **_options: object) -> tuple[str, bool]: return answers.pop(0), True
+
+
+QtWidgets.QFileDialog.getOpenFileName = staticmethod(fakeOpen)
+QtWidgets.QInputDialog.getText = staticmethod(fakeText)
+panel.details.choosePicture()
+override: str | None = avatars.overrideOf('Vladislav@Example.com')
+picture: QImage | None = avatars.image('vladislav@example.com')
+check(override is not None and override.startswith(avatars.customDir) and colorOf(picture) == '#0050ff',
+      'a chosen picture is copied and shown: {}'.format(override))
+check(picture is not None and min(picture.width(), picture.height()) <= 256, 'a chosen picture is kept small')
+check('vladislav@example.com' in str(QgsSettings().value(SETTINGS_OVERRIDES, '')),
+      'the override is kept in the settings')
+check(waitFor(lambda: panel.details.avatar.pixmap() is not None and
+              colorOf(panel.details.avatar.pixmap().toImage()) == '#0050ff'), 'the details show the new avatar')
+shot(panel, 'details-avatar')
+answers.append(SERVER + '/web.png')
+panel.details.choosePictureUrl()
+check(waitFor(lambda: colorOf(avatars.image('vladislav@example.com')) == WEB), 'a picture from the web')
+answers.append('Stepan@Example.com')
+panel.details.chooseOtherAddress()
+check(colorOf(avatars.image('vladislav@example.com')) == GREEN, 'the avatar of another address')
+panel.details.resetAvatar()
+check(avatars.overrideOf('vladislav@example.com') is None and colorOf(avatars.image('vladislav@example.com')) == RED,
+      'reset: the Gravatar picture again')
+server.shutdown()
 
 plugin.unload()
 app.processEvents()

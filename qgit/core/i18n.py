@@ -98,6 +98,19 @@ _RU: dict[str, str] = {
     'Renamed': 'Переименован',
     'Copied': 'Скопирован',
     'Type changed': 'Изменён тип',
+    # avatars
+    'Right-click to change the avatar of {0}': 'Щёлкните правой кнопкой, чтобы сменить аватарку {0}',
+    'Choose a Picture for {0}…': 'Выбрать картинку для {0}…',
+    'Use a Picture from the Web…': 'Взять картинку из интернета…',
+    'Use the Avatar of Another Address…': 'Показывать аватарку другого адреса…',
+    'Reset the Avatar': 'Сбросить аватарку',
+    'Avatar of {0}': 'Аватарка {0}',
+    'Pictures (*.png *.jpg *.jpeg *.gif *.bmp *.webp)': 'Картинки (*.png *.jpg *.jpeg *.gif *.bmp *.webp)',
+    'Could not read the picture {0}.': 'Не удалось прочитать картинку {0}.',
+    'Web address of the picture:': 'Адрес картинки в интернете:',
+    '{0} is not a web address.': '{0} — не адрес в интернете.',
+    'Show the avatar of this address:': 'Показывать аватарку этого адреса:',
+    '{0} is not an email address.': '{0} — не адрес электронной почты.',
     # the repository of the project
     'Where is the git repository of this project?': 'Где git-репозиторий этого проекта?',
     'There is no git repository in {0} or in the folders above it.':

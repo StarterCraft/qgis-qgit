@@ -183,7 +183,8 @@ class StyleChecker(ast.NodeVisitor):
         self.classAttributes.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:  # noqa: N802
-        if (not DUNDER.match(node.name) and not node.name.startswith('visit_')): self._name(node, node.name, 'function')
+        external: bool = 'noqa: N802' in self.lines[node.lineno - 1]     # a name another API gives
+        if (not DUNDER.match(node.name) and not external): self._name(node, node.name, 'function')
         arguments: list[ast.arg] = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
         if (node.args.vararg): arguments.append(node.args.vararg)
         if (node.args.kwarg): arguments.append(node.args.kwarg)
@@ -257,7 +258,7 @@ class StyleChecker(ast.NodeVisitor):
         self._conditionInParens(node.test, node)
         self.generic_visit(node)
 
-    def visit_comprehension(self, node: ast.comprehension) -> None:
+    def visit_comprehension(self, node: ast.comprehension) -> None:  # noqa: N802
         for name in ast.walk(node.target):
             if (isinstance(name, ast.Name)): self._declare(name.id)
         for condition in node.ifs:
