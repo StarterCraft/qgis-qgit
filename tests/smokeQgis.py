@@ -393,6 +393,8 @@ check(len(model.rows) == 15, 'shown again, it catches up')
 # many parallel branches in a narrow panel: the graph is squeezed, the messages keep their room
 from qgit.ui import painting  # noqa: E402
 from qgit.ui.historyView import COL_GRAPH, GRAPH_SHARE_COMPACT, HistoryView  # noqa: E402
+from qgis.PyQt.QtCore import QRect  # noqa: E402
+from qgit.core.graph import CENTER  # noqa: E402
 
 branchy: str = os.path.join(tmp, 'много-веток')
 runGit(tmp, 'init', '-q', branchy)
@@ -418,8 +420,29 @@ check(painting.fit(painting.COMPACT, 30, 200).avatars is False, 'nodes too small
 topRow: Row = view.model().rows[0]
 check(view.metrics().width(topRow.width) < widest / 2,
       'the text of a row follows its own lanes ({} lanes on top, {} at most)'.format(topRow.width, view.model().lanes))
-view.scrollToBottom()
+messageDelegate: QWidget = view.itemDelegateForColumn(COL_MESSAGE)
+cell: QRect = QRect(0, 0, 300, view.rowHeight())
+
+
+def passesByOnTheRight(row: Row) -> bool:
+    '''Lanes to the right of the node only pass by: no line across the middle of the row goes there.'''
+    across: list[int] = [max(edge.fromLane, edge.toLane) for edge in row.edges
+                         if (edge.fromLane != edge.toLane and CENTER in (edge.fromPos, edge.toPos))]
+    return row.width - 1 > row.lane and all(lane <= row.lane for lane in across)
+
+
 shot(panel, 'graph-many-lanes-narrow')
+panel.setRepo(Repo(mine))                  # here lanes pass by on the right of some nodes
+app.processEvents()
+overlapping: list[Row] = [row for row in view.model().rows if (passesByOnTheRight(row))]
+check(bool(overlapping) and all(messageDelegate.textLeft(cell, row) < view.metrics().width(row.width)
+                                for row in overlapping),
+      'the text runs over lanes that only pass by ({} rows)'.format(len(overlapping)))
+shot(panel, 'graph-compact-overlap')
+merges: list[Row] = [row for row in view.model().rows if (row.commit.isMerge and row.width > 1 and
+                                                          not passesByOnTheRight(row))]
+check(all(messageDelegate.textLeft(cell, row) > view.metrics().laneX(0, max(edge.toLane for edge in row.edges))
+          for row in merges), 'the text starts after the lines across its row')
 panel.resize(1250, 640)
 app.processEvents()
 check(not view.compact and view.metrics().avatars, 'widened: the wide layout with avatars again')

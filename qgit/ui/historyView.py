@@ -8,9 +8,10 @@
 The view switches by itself with its width.
 '''
 
+import math
 from typing import Any
 
-from ..core.graph import GraphLayout, Row
+from ..core.graph import CENTER, GraphLayout, Row
 from ..core.i18n import tr
 from ..core.log import Commit
 from ..core.repo import Repo
@@ -31,6 +32,9 @@ COMPACT_BELOW: int = 620            # px: narrower than this, the compact layout
 # after their own lanes, so only the rows with most lanes reach this width: it can be larger there.
 GRAPH_SHARE: float = 0.4
 GRAPH_SHARE_COMPACT: float = 0.6
+TEXT_GAP: int = 6                   # px between the node (or the last line across) and the text
+BACKDROP_ALPHA: int = 165           # the lines passing under the text show through, softened
+FADE: float = 10.0                  # px: the softening fades in and out at the ends of the text
 
 
 def formatTime(seconds: int, locale: QtCore.QLocale | None = None) -> str:
@@ -223,8 +227,35 @@ class GraphDelegate(_Delegate):
 
 
 class MessageDelegate(_Delegate):
-    '''The message. Compact layout: the graph first, in the same cell, and the text right after the lanes
-    of this row (like VS Code), so a row on one lane does not stand far from its node.'''
+    '''The message. Compact layout: the graph first, in the same cell, and the text right after the node
+    of this row and the lines that reach it across: the lanes that only pass by run under the text, softened
+    by a veil of the row's colour that fades in and out, and a row does not stand far from its node.'''
+
+    def textLeft(self, rect: QtCore.QRect, row: Row) -> int:
+        '''Compact layout: where the text of ``row`` starts in the cell ``rect``.'''
+        metrics: painting.Metrics = self.view.metrics()
+        lane: int = row.lane
+        reach: float = metrics.mergeRadius if (row.commit.isMerge) else metrics.nodeRadius
+        for edge in row.edges:                      # lines across the middle of the row: into or out of the node
+            if (edge.fromLane != edge.toLane and CENTER in (edge.fromPos, edge.toPos)):
+                far: int = max(edge.fromLane, edge.toLane)
+                if (far > lane):
+                    lane = far
+                    reach = metrics.lineWidth / 2.0
+        return int(math.ceil(metrics.laneX(rect.left(), lane) + reach)) + TEXT_GAP
+
+    def backdropColor(self, option: QtWidgets.QStyleOptionViewItem, row: Row) -> QtGui.QColor:
+        '''The colour of the row under its text: lines passing under the text fade into it.'''
+        if (self.selected(option)): return option.palette.color(QtGui.QPalette.ColorRole.Highlight)
+        color: QtGui.QColor = option.palette.color(QtGui.QPalette.ColorRole.Base)
+        if (self.isHead(row)):                      # the tint of the HEAD row, as background() draws it
+            tint: QtGui.QColor = painting.laneColor(row.color)
+            share: float = 34 / 255.0
+            color = QtGui.QColor.fromRgbF(color.redF() + (tint.redF() - color.redF()) * share,
+                                          color.greenF() + (tint.greenF() - color.greenF()) * share,
+                                          color.blueF() + (tint.blueF() - color.blueF()) * share)
+        color.setAlpha(BACKDROP_ALPHA)
+        return color
 
     def paint(self, painter: QtGui.QPainter, option: QtWidgets.QStyleOptionViewItem,
               index: QtCore.QModelIndex) -> None:
@@ -247,7 +278,7 @@ class MessageDelegate(_Delegate):
         if (self.view.compact):
             graphWidth: int = self.view.metrics().width(row.width)
             self.paintGraph(painter, QtCore.QRect(rect.left(), rect.top(), graphWidth, rect.height()), option, row)
-            left = rect.left() + graphWidth + 2
+            left = self.textLeft(rect, row)
         else: left = rect.left() + 10
         right: int = rect.right() - 4
         fm: QtGui.QFontMetrics
@@ -266,18 +297,34 @@ class MessageDelegate(_Delegate):
         fm = QtGui.QFontMetrics(font)
         textRect: QtCore.QRect = QtCore.QRect(left, rect.top(), max(0, right - left), rect.height())
         subject: str = fm.elidedText(commit.subject, Qt.TextElideMode.ElideRight, textRect.width())
+        used: int = fm.horizontalAdvance(subject) + 10
+        author: str = ''
+        authorRect: QtCore.QRect = textRect.adjusted(used, 0, 0, 0)
+        if (self.view.compact and used < textRect.width() - 20):    # the author after the message, in grey
+            author = QtGui.QFontMetrics(option.font).elidedText(commit.authorName, Qt.TextElideMode.ElideRight,
+                                                                authorRect.width())
+        if (self.view.compact):                     # the lines passing under the text fade out softly
+            textWidth: int = used - 10 + ((QtGui.QFontMetrics(option.font).horizontalAdvance(author) + 10)
+                                          if (author) else 0)
+            start: float = left - TEXT_GAP / 2.0
+            end: float = left + min(textWidth, textRect.width()) + TEXT_GAP / 2.0
+            veil: QtGui.QColor = self.backdropColor(option, row)
+            clear: QtGui.QColor = QtGui.QColor(veil)
+            clear.setAlpha(0)
+            gradient: QtGui.QLinearGradient = QtGui.QLinearGradient(start - FADE, 0, end + FADE, 0)
+            edge: float = FADE / max(1.0, end - start + 2 * FADE)
+            gradient.setColorAt(0.0, clear)
+            gradient.setColorAt(edge, veil)
+            gradient.setColorAt(1.0 - edge, veil)
+            gradient.setColorAt(1.0, clear)
+            painter.fillRect(QtCore.QRectF(start - FADE, rect.top(), end - start + 2 * FADE, rect.height()),
+                             QtGui.QBrush(gradient))
         painter.setPen(self.textColor(option))
         painter.drawText(textRect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), subject)
-        if (self.view.compact):                     # the author after the message, in grey
-            used: int = fm.horizontalAdvance(subject) + 10
-            if (used < textRect.width() - 20):
-                painter.setFont(option.font)
-                authorRect: QtCore.QRect = textRect.adjusted(used, 0, 0, 0)
-                author: str = QtGui.QFontMetrics(option.font).elidedText(commit.authorName,
-                                                                         Qt.TextElideMode.ElideRight,
-                                                                         authorRect.width())
-                painter.setPen(self.textColor(option, secondary = True))
-                painter.drawText(authorRect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), author)
+        if (author):
+            painter.setFont(option.font)
+            painter.setPen(self.textColor(option, secondary = True))
+            painter.drawText(authorRect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), author)
         painter.restore()
 
 
