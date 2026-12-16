@@ -20,6 +20,7 @@ from .core import discovery
 from .core.git import findGit
 from .core.i18n import tr
 from .core.repo import Repo
+from .ui.commands import Commands
 from .ui.panel import VersionControlPanel
 from .ui.qt import QAction, Qt, icon, messageLevel, themeIcon
 
@@ -55,6 +56,7 @@ class QGitPlugin:
         self.menuItems: list[QAction] = []              # what was added to the plugin menu, separators too
         self.toolbar: QToolBar | None = None
         self.panel: VersionControlPanel | None = None
+        self.commands: Commands | None = None
         self.repo: Repo | None = None                   # the repository of the open project, once known
 
     # ------------------------------------------------------------------ #
@@ -96,8 +98,12 @@ class QGitPlugin:
             self.actions[name] = action
 
         panel.addActions([self.actions['mActionGitPull'], self.actions['mActionGitPush']])
-        panel.switchRequested.connect(lambda _branch: self._notReady('mActionGitSwitch'))
-        panel.checkoutRequested.connect(lambda _sha: self._notReady('mActionGitCheckout'))
+        commands: Commands = Commands(self.iface, panel, self.ensureRepo)
+        self.commands = commands
+        panel.switchRequested.connect(commands.switch)
+        panel.checkoutRequested.connect(commands.checkout)
+        panel.changes.commitRequested.connect(commands.commit)
+        commands.busyChanged.connect(self._busy)
 
         self.iface.projectRead.connect(self.loadProjectRepo)
         self.iface.newProjectCreated.connect(self.loadProjectRepo)
@@ -189,15 +195,23 @@ class QGitPlugin:
         self.iface.messageBar().pushMessage('QGit', tr('{0}: not implemented yet in this alpha.').format(text),
                                             messageLevel('Info'), 4)
 
-    def pull(self) -> None: self._notReady('mActionGitPull')
+    def _busy(self, busy: bool) -> None:
+        for name in ('mActionGitPull', 'mActionGitPush'): self.actions[name].setEnabled(not busy)
 
-    def push(self) -> None: self._notReady('mActionGitPush')
+    def pull(self) -> None:
+        if (self.commands is not None): self.commands.pull()
 
-    def commit(self) -> None: self._notReady('mActionGitCommit')
+    def push(self) -> None:
+        if (self.commands is not None): self.commands.push()
 
-    def switch(self) -> None: self._notReady('mActionGitSwitch')
+    def commit(self) -> None:
+        if (self.commands is not None): self.commands.showCommit()
 
-    def checkout(self) -> None: self._notReady('mActionGitCheckout')
+    def switch(self) -> None:
+        if (self.commands is not None): self.commands.switch()
+
+    def checkout(self) -> None:
+        if (self.commands is not None): self.commands.checkout()
 
     def setRepoRoot(self) -> None:
         '''Choose the root by hand, whatever the project keeps.'''

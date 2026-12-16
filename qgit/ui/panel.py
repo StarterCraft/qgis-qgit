@@ -1,8 +1,8 @@
 '''The version control panel (a dock widget).
 
 Two pages: before a repository is known, and the repository: a toolbar (branch,
-commits to pull and push, the commands), the history graph and the details of the
-selected commit. The panel follows the repository by itself (a watcher on ``.git``)
+commits to pull and push, the commands), the changes with the commit message, the
+history graph and the details of the selected commit. The panel follows the repository by itself (a watcher on ``.git``)
 while it is shown, and catches up when it is shown again.
 '''
 
@@ -11,12 +11,14 @@ from collections.abc import Iterable
 
 from qgis.gui import QgsDockWidget
 
+from ..core import operations
 from ..core.git import GitError
 from ..core.graph import Row
 from ..core.i18n import tr
 from ..core.log import Commit
 from ..core.repo import Repo, Status
 from .avatars import AvatarProvider
+from .changes import ChangesView
 from .details import CommitDetails
 from .historyView import HistoryView
 from .qt import QAction, Qt, QtCore, QtGui, QtWidgets, icon, themeIcon
@@ -25,6 +27,13 @@ PANEL_NAME: str = 'QGitPanel'       # objectName: QGIS saves and restores docks 
 PAGE_NO_REPO: int = 0
 PAGE_REPO: int = 1
 REFRESH_DELAY: int = 400            # ms after the last change in .git
+
+
+def stateName(state: str) -> str:
+    '''"A merge", "A rebase"...: an operation left half done.'''
+    names: dict[str, str] = {operations.STATE_MERGE: tr('A merge'), operations.STATE_REBASE: tr('A rebase'),
+                             operations.STATE_CHERRY_PICK: tr('A cherry-pick'), operations.STATE_REVERT: tr('A revert')}
+    return names.get(state, state)
 
 
 class VersionControlPanel(QgsDockWidget):
@@ -113,14 +122,20 @@ class VersionControlPanel(QgsDockWidget):
         layout.addWidget(self.message)
 
         self.splitter: QtWidgets.QSplitter = QtWidgets.QSplitter(Qt.Orientation.Vertical, page)
+        self.changes: ChangesView = ChangesView(self.splitter)
+        self.changes.changed.connect(self.refresh)
+        self.changes.errorRaised.connect(self._showMessage)
         self.history: HistoryView = HistoryView(self.avatars, self.splitter)
         self.history.commitSelected.connect(self._showDetails)
         self.history.commitMenuRequested.connect(self._commitMenu)
         self.details: CommitDetails = CommitDetails(self.avatars, self.splitter)
+        self.splitter.addWidget(self.changes)
         self.splitter.addWidget(self.history)
         self.splitter.addWidget(self.details)
-        self.splitter.setStretchFactor(0, 3)
-        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 3)
+        self.splitter.setStretchFactor(2, 1)
+        self.splitter.setSizes([230, 520, 170])
         layout.addWidget(self.splitter, 1)
         return page
 
@@ -137,6 +152,7 @@ class VersionControlPanel(QgsDockWidget):
         self._watch()
         if (repo is None):
             self.history.setRepo(None)
+            self.changes.setStatus(None, None, None)
             self.status = None
         else: self.refresh()
 
@@ -155,10 +171,22 @@ class VersionControlPanel(QgsDockWidget):
             self._showMessage(str(error))
             self.history.setRepo(None)
             return
+        try: state: str | None = operations.repoState(self.repo.git)
+        except GitError: state = None
         self._updateToolbar()
+        self.changes.setStatus(self.repo, self.status, state)
         self.history.setRepo(self.repo)
-        self._showMessage(self.history.model().error)
+        self._showMessage(self.history.model().error or self._stateMessage(state))
         self._watch()
+
+    def _stateMessage(self, state: str | None) -> str | None:
+        if (state is None or self.status is None): return None
+        conflicts: int = len(self.status.conflicted)
+        if (state == operations.STATE_MERGE):
+            if (not conflicts): return tr('Merging: commit to finish the merge.')
+            text: str = tr('Merging: {0} file(s) in conflict. Resolve them, stage them and commit.')
+            return text.format(conflicts)
+        return tr('{0} is in progress: finish it or abort it.').format(stateName(state))
 
     def _showMessage(self, text: str | None) -> None:
         self.message.setText(text or '')

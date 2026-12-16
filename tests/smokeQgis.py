@@ -279,7 +279,7 @@ check(len(asked) == 3, 'plugin settings do not need a repository')
 import time  # noqa: E402
 
 from qgit.core.graph import Row  # noqa: E402
-from qgit.core.repo import Repo  # noqa: E402
+from qgit.core.repo import Repo, Status  # noqa: E402
 from qgit.ui.historyView import COL_MESSAGE, HistoryModel  # noqa: E402
 from qgit.ui.panel import VersionControlPanel  # noqa: E402
 
@@ -543,6 +543,215 @@ panel.details.resetAvatar()
 check(avatars.overrideOf('vladislav@example.com') is None and colorOf(avatars.image('vladislav@example.com')) == RED,
       'reset: the Gravatar picture again')
 server.shutdown()
+
+# ---- commands: commit, push, pull into the open project, switch, check out ----------- #
+from qgis.PyQt.QtCore import QTimer  # noqa: E402
+from qgis.PyQt.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+from qgit.core import operations  # noqa: E402
+from qgit.core.git import Git  # noqa: E402
+from qgit.core.i18n import tr  # noqa: E402
+from qgit.ui.commands import Commands  # noqa: E402
+from qgit.ui.switchDialog import SwitchDialog  # noqa: E402
+
+assert plugin.commands is not None
+commands: Commands = plugin.commands
+reopened: list[str] = []
+
+
+def addProject(path: str) -> bool:
+    reopened.append(path)
+    return QgsProject.instance().read(path)
+
+
+iface.addProject = addProject           # type: ignore[attr-defined]
+replies: list[str] = []                 # the buttons to press in the next message boxes, in order
+boxes: list[str] = []                   # the titles of the message boxes shown
+
+
+def pressButtons() -> None:
+    for widget in QApplication.topLevelWidgets():
+        if (not isinstance(widget, QMessageBox) or not widget.isVisible()): continue
+        boxes.append(widget.text())
+        wanted: str | None = replies.pop(0) if (replies) else None
+        for button in widget.buttons():
+            if (wanted is not None and button.text().replace('&', '') in (wanted, tr(wanted))):
+                button.click()
+                break
+        else: widget.reject()
+
+
+boxTimer: QTimer = QTimer()
+boxTimer.timeout.connect(pressButtons)
+boxTimer.start(50)
+
+
+def shown(text: str) -> bool:
+    '''A message box with ``text`` (in the language of the interface) was shown.'''
+    return any(tr(text) in box for box in boxes)
+
+
+def idle() -> bool: return waitFor(lambda: not commands.busy, 60)
+
+
+def head(cwd: str, revision: str = 'HEAD') -> str: return runGit(cwd, 'rev-parse', revision)
+
+
+def readText(path: str) -> str:
+    with open(path, encoding = 'utf-8', newline = '') as handle: return handle.read()
+
+
+def writeText(path: str, text: str) -> None:
+    with open(path, 'w', encoding = 'utf-8', newline = '') as handle: handle.write(text)
+
+
+# the user's global git config (merge drivers, hooks) stays out of the test; git and QGit read this one
+globalConfig: str = os.path.join(tmp, 'gitconfig')
+writeText(globalConfig, '[user]\n\tname = Тест\n\temail = test@example.com\n')
+os.environ['GIT_CONFIG_GLOBAL'] = globalConfig
+origin2: str = os.path.join(tmp, 'origin2.git')
+work: str = os.path.join(tmp, 'работа')
+other: str = os.path.join(tmp, 'соавтор')
+runGit(tmp, 'init', '-q', '--bare', origin2)
+runGit(tmp, 'clone', '-q', origin2, work)
+mapPath: str = os.path.join(work, 'карта.qgs')
+QgsProject.instance().clear()
+QgsProject.instance().setTitle('Карта района')
+QgsProject.instance().write(mapPath)
+QgsProject.instance().read(mapPath)
+iface.projectRead.emit()
+check(plugin.ensureRepo() is not None and sameFolder(plugin.repo.root if (plugin.repo) else None, work),
+      'commands: the repository of the open project')
+QgsProject.instance().write()
+writeText(os.path.join(work, '.gitignore'), '*.qgs~\n')
+runGit(work, 'add', '-A')
+runGit(work, 'commit', '-q', '-m', 'Карта района')
+runGit(work, 'push', '-q', '-u', 'origin', 'master')
+runGit(tmp, 'clone', '-q', origin2, other)
+for folder in (work, other): runGit(folder, 'config', 'pull.rebase', 'false')
+panel.show()
+panel.resize(420, 900)
+panel.setRepo(plugin.repo)
+app.processEvents()
+
+# commit from the Changes: the subject over the limit is marked, nothing staged -> stage all
+writeText(os.path.join(work, 'заметки.txt'), 'первая строка\n')
+panel.refresh()
+paths: list[str] = [panel.changes.files.topLevelItem(0).child(number).data(0, Qt.ItemDataRole.UserRole + 1)
+                    for number in range(panel.changes.files.topLevelItem(0).childCount())]
+check(paths == ['заметки.txt'], 'the Changes list the new file: {}'.format(paths))
+panel.changes.editor.setText('Заметки к карте района: ' + 'очень длинная тема ' * 4)
+app.processEvents()
+check(panel.changes.editor.check().tooLong and panel.changes.editor.counter.text().endswith('/70'),
+      'a long subject is marked: {}'.format(panel.changes.editor.counter.text()))
+check(panel.changes.commitButton.isEnabled(), 'a long subject does not block the commit by default')
+shot(panel, 'changes-long-subject')
+panel.changes.editor.setText('Заметки к карте района\n\nЗачем: проверка коммита из QGIS.')
+replies.append('Yes')
+panel.changes.commitButton.click()
+check(runGit(work, 'log', '-1', '--format=%s') == 'Заметки к карте района', 'committed from the Changes')
+check(shown('Nothing is staged. Stage all the changes and commit them?'), 'nothing staged: asked to stage all')
+check(not panel.changes.editor.text(), 'the message is cleared after the commit')
+
+# push in the background
+commands.push()
+check(idle() and head(work) == head(work, 'origin/master'), 'pushed in the background')
+
+# pull that changes the open project, while the project has unsaved changes
+runGit(other, 'pull', '-q')
+writeText(os.path.join(other, 'карта.qgs'), readText(os.path.join(other, 'карта.qgs'))
+          .replace('</qgis>', '<!-- правка коллеги -->\n</qgis>'))
+runGit(other, 'commit', '-q', '-am', 'Правка проекта коллегой')
+runGit(other, 'push', '-q')
+QgsProject.instance().setTitle('Карта района, моя правка')
+check(QgsProject.instance().isDirty(), 'the project has unsaved changes')
+replies.append('Save and Pull')
+reopened.clear()
+commands.pull()
+idle()
+check(shown('Pull changes the open project'), 'the pull warns about the open project')
+check(idle() and head(work) == head(work, 'origin/master'), 'pulled')
+onDisk: str = readText(mapPath)
+check('правка коллеги' in onDisk and 'моя правка' in onDisk, 'both changes of the project are on disk')
+check([os.path.normcase(os.path.normpath(path)) for path in reopened] == [os.path.normcase(mapPath)]
+      and QgsProject.instance().title() == 'Карта района, моя правка' and not QgsProject.instance().isDirty(),
+      'the project is opened again after the pull')
+runGit(work, 'commit', '-q', '-am', 'Моя правка проекта')
+
+# a rejected push offers to pull first (declined here)
+commit(other, 'Ещё коммит коллеги', 'sd', 'other.txt')
+runGit(other, 'push', '-q')
+replies.append('Cancel')
+commands.push()
+idle()
+check(shown('The remote branch has commits that are not here yet. Pull them first, then push again?'),
+      'a rejected push offers to pull first')
+commands.pull()                         # the project is not among the incoming files: no question
+check(not replies and idle() and operations.aheadBehind(Git(work)) == (2, 0),
+      'pulled again: my commit and the merge to push')
+commands.push()
+check(idle() and head(work) == head(work, 'origin/master'), 'pushed after the pull')
+
+# switch to a branch of the remote that has another version of the project; unsaved changes dropped
+runGit(other, 'pull', '-q')
+runGit(other, 'switch', '-q', '-c', 'ветка')
+writeText(os.path.join(other, 'карта.qgs'), readText(os.path.join(other, 'карта.qgs'))
+          .replace('</qgis>', '<!-- ветка -->\n</qgis>'))
+runGit(other, 'commit', '-q', '-am', 'Проект в ветке')
+runGit(other, 'push', '-q', '-u', 'origin', 'ветка')
+runGit(work, 'fetch', '-q')
+dialog: SwitchDialog = SwitchDialog(plugin.repo.branches() if (plugin.repo) else [], window)
+listed: list[str] = [dialog.list.topLevelItem(number).data(0, Qt.ItemDataRole.UserRole + 1).name
+                     for number in range(dialog.list.topLevelItemCount())]
+check(listed == ['master', 'origin/ветка'], 'the switch dialog: local, then remote branches: {}'.format(listed))
+dialog.filter.setText('нов')
+check(dialog.createButton.isEnabled() and not dialog.switchButton.isEnabled(), 'a new name can be created')
+dialog.filter.setText('вет')
+check(dialog.switchButton.isEnabled(), 'filtered to a branch')
+shot(dialog, 'switch-dialog')
+dialog.reject()
+QgsProject.instance().setTitle('Не сохранять')
+replies.append('Discard')
+reopened.clear()
+commands.switch('origin/ветка')
+status: Status = Repo(work).status()
+check(status.branch == 'ветка' and status.upstream == 'origin/ветка',
+      'switched to a local branch tracking the remote')
+check([os.path.normcase(os.path.normpath(path)) for path in reopened] == [os.path.normcase(mapPath)]
+      and '<!-- ветка -->' in readText(mapPath) and
+      QgsProject.instance().title() == 'Карта района, моя правка', 'the project of the branch is opened')
+
+# check out a commit: detached HEAD after a confirmation; back to master
+replies.append('OK')
+commands.checkout('master~1')
+check(Repo(work).status().detached and head(work) == head(work, 'master~1'), 'checked out a commit (detached)')
+panel.refresh()
+check(panel.branchButton.text().startswith('HEAD '), 'the panel shows the detached HEAD')
+commands.switch('master')
+check(Repo(work).status().branch == 'master', 'back on master')
+
+# a pull that stops on a conflict: the panel says so; the pull is aborted
+commit(other, 'Заметки коллеги', 'sd', 'заметки.txt')
+runGit(other, 'switch', '-q', 'master')
+writeText(os.path.join(other, 'заметки.txt'), 'строка коллеги\n')
+runGit(other, 'commit', '-q', '-am', 'Заметки коллеги')
+runGit(other, 'push', '-q')
+writeText(os.path.join(work, 'заметки.txt'), 'моя строка\n')
+runGit(work, 'commit', '-q', '-am', 'Мои заметки')
+replies.append('Close')
+commands.pull()
+idle()
+check(shown('The pull stopped on conflicts'), 'a conflict is reported')
+check(operations.repoState(Git(work)) == operations.STATE_MERGE, 'the merge is left for the user')
+panel.refresh()
+check(panel.message.isVisible() and '1' in panel.message.text(), 'the panel shows the merge in progress')
+check(panel.changes.editor.text().startswith('Merge branch'), 'the message of the merge is ready')
+shot(panel, 'changes-merge')
+replies.append('Abort')
+commands.switch('master')
+check(operations.repoState(Git(work)) is None, 'the merge is aborted')
+check(not replies, 'every expected question was asked')
+boxTimer.stop()
 
 plugin.unload()
 app.processEvents()
